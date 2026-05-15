@@ -43,10 +43,15 @@ ENV CXX=mpicxx
 
 WORKDIR /usr/local/src
 
+    # wget -q https://github.com/hpc/libcircle/releases/download/v0.3/libcircle-0.3.0.tar.gz; \
+    # tar -xzf libcircle-0.3.0.tar.gz; \
+    # cd libcircle-0.3.0; \
+
+ADD https://github.com/jeking3/libcircle.git#59a194aeaa67868f0159be38547668e2e92b0775 libcircle
+
 RUN set -eux; \
-    wget -q https://github.com/hpc/libcircle/releases/download/v0.3/libcircle-0.3.0.tar.gz; \
-    tar -xzf libcircle-0.3.0.tar.gz; \
-    cd libcircle-0.3.0; \
+    cd libcircle; \
+    autoreconf -i; \
     ./configure; \
     make -j"$(nproc)"; \
     make install
