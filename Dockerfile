@@ -47,7 +47,7 @@ WORKDIR /usr/local/src
     # tar -xzf libcircle-0.3.0.tar.gz; \
     # cd libcircle-0.3.0; \
 
-ADD https://github.com/jeking3/libcircle.git#59a194aeaa67868f0159be38547668e2e92b0775 libcircle
+ADD https://github.com/jeking3/libcircle.git#storage-reports-patches libcircle
 
 RUN set -eux; \
     cd libcircle; \
