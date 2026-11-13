@@ -116,6 +116,8 @@ typedef struct {
     int no_atime;       /* flag option to not update the file last acess time */
     int ignore_enoent;  /* flag option to ignore nonexistent paths */
     int skip_usrgrp;   /* flag option to skip uid/gid to name resolution */
+    uint64_t prune_count; /* number of paths in prunes */
+    char** prunes;        /* absolute, reduced paths the walk must not enter */
 } mfu_walk_opts_t;
 
 typedef enum {
