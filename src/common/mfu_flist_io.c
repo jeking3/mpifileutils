@@ -1405,7 +1405,7 @@ static size_t print_file_text(mfu_flist flist, uint64_t idx, char* buffer, size_
         uint64_t acc = mfu_flist_file_get_atime(flist, idx);
         uint64_t mod = mfu_flist_file_get_mtime(flist, idx);
         uint64_t cre = mfu_flist_file_get_ctime(flist, idx);
-        uint64_t size = mfu_flist_file_get_size(flist, idx);
+        uint64_t size = mfu_flist_file_get_reported_size(flist, idx);
         const char* username  = mfu_flist_file_get_username(flist, idx);
         const char* groupname = mfu_flist_file_get_groupname(flist, idx);
 
