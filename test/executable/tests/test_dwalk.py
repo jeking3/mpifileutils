@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 
+import glob
 import os
 import re
 import logging
+import shutil
 import unittest
 
 from tests import common, config
@@ -236,6 +238,63 @@ class TestDWALK(common.TestCase):
                 format_bytes(du_bytes),
                 msg=f"Disk usage output for {path} does not match du",
             )
+
+
+class TestDWALKStream(common.TestCase):
+    """Tests for dwalk --stream"""
+
+    def setUp(self):
+        # start empty, so no rank files remain from a run with more ranks
+        self.base = os.path.join(
+            config.test_dir,
+            self.__class__.__name__,
+            f"tmp_{self._testMethodName}",
+        )
+        shutil.rmtree(self.base, ignore_errors=True)
+
+        self.tree = os.path.join(self.base, "tree")
+        common.create_empty_directories(
+            os.path.join(self.tree, "a", "b"),
+            os.path.join(self.tree, "empty"),
+        )
+        common.create_empty_files(
+            os.path.join(self.tree, "a", "new\nline"),
+            *[
+                os.path.join(self.tree, d, f"file {i}%")
+                for d in ("a", os.path.join("a", "b"))
+                for i in range(100)
+            ],
+        )
+        os.symlink("a", os.path.join(self.tree, "link"))
+
+    def test_stream_matches_text(self):
+        """--stream writes the lines --text writes, in a file per rank"""
+        flags = ["--text", "--urlencode", "--allocated", "--no-usrgrp"]
+        single = os.path.join(self.base, "single.txt")
+        stream = os.path.join(self.base, "stream.txt")
+        self.run_distributed_successfully(
+            "dwalk", *flags, "--output", single, self.tree
+        )
+        self.run_distributed_successfully(
+            "dwalk", "--stream", *flags, "--output", stream, self.tree
+        )
+
+        files = glob.glob(stream + ".*")
+        self.assertEqual(len(files), int(config.run_cmd[2]))
+        self.assertEqual(lines(*files), lines(single))
+
+
+def lines(*paths):
+    """Sorted lines of the files, without the atime field, which the
+    first walk's reads can change on directories"""
+    result = []
+    for path in paths:
+        with open(path) as f:
+            for line in f:
+                fields = line.split(" ", 7)
+                del fields[5]
+                result.append(" ".join(fields))
+    return sorted(result)
 
 
 def format_bytes(num_bytes):

@@ -296,6 +296,30 @@ void mfu_flist_write_text(
 /* given a list of files print from the start to end of the list */
 void mfu_flist_print_disk_usage(mfu_flist flist);
 
+/* text file per rank that a walk writes items to as it finds them */
+typedef struct mfu_flist_text_stream_t mfu_flist_text_stream;
+
+/* open <name>.<rank> on each rank, to receive the lines mfu_flist_write_text
+ * would write, in place of holding the items in a list; flist must be the
+ * list given to the walk, whose settings shape each line */
+mfu_flist_text_stream* mfu_flist_text_stream_open(
+    const char* name,
+    mfu_flist flist,
+    int urlencode
+);
+
+/* write one item, to be set with the stream as item_fn in mfu_walk_opts_t */
+void mfu_flist_text_stream_item(
+    const char* path,
+    mode_t mode,
+    const struct stat* st,
+    void* stream
+);
+
+/* write out what remains, close the file, print a summary of the items
+ * written by all ranks, and free the stream */
+void mfu_flist_text_stream_close(mfu_flist_text_stream** stream);
+
 /* given a list of files print from start and end of the list */
 void mfu_flist_print(mfu_flist flist);
 

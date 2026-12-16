@@ -1418,8 +1418,9 @@ static char* control_encode(const char* str, char* buf)
 }
 
 /* TODO: move this somewhere or modify existing print_file */
-/* print information about a file given the index and rank (used in print_files) */
-static size_t print_file_text(mfu_flist flist, uint64_t idx, char* buffer, size_t bufsize, int urlencode)
+/* format the line for an element into buffer, returns the length of the
+ * whole line as snprintf does, even if it did not fit */
+static size_t print_elem_text(const flist_t* flist, const elem_t* elem, char* buffer, size_t bufsize, int urlencode)
 {
     size_t numbytes = 0;
 
@@ -1430,7 +1431,7 @@ static size_t print_file_text(mfu_flist flist, uint64_t idx, char* buffer, size_
     char type_str_link[]    = "LNK";
 
     /* get filename */
-    const char* file = mfu_flist_file_get_name(flist, idx);
+    const char* file = elem->file;
 
     /* encode full path if requested to avoid readline() snafus */
     char encoded_buf[PATH_MAX * 3 + 1];
@@ -1438,17 +1439,16 @@ static size_t print_file_text(mfu_flist flist, uint64_t idx, char* buffer, size_
         file = control_encode(file, encoded_buf);
     }
 
-    if (mfu_flist_have_detail(flist)) {
+    if (flist->detail) {
         /* get mode */
-        mode_t mode = (mode_t) mfu_flist_file_get_mode(flist, idx);
+        mode_t mode = (mode_t) elem->mode;
 
-        uint64_t acc = mfu_flist_file_get_atime(flist, idx);
-        uint64_t mod = mfu_flist_file_get_mtime(flist, idx);
-        uint64_t cre = mfu_flist_file_get_ctime(flist, idx);
-        uint64_t size = mfu_flist_file_get_reported_size(flist, idx);
-        uint64_t ino = mfu_flist_file_get_ino(flist, idx);
-        const char* username  = mfu_flist_file_get_username(flist, idx);
-        const char* groupname = mfu_flist_file_get_groupname(flist, idx);
+        uint64_t acc = elem->atime;
+        uint64_t mod = elem->mtime;
+        uint64_t size = mfu_flist_elem_reported_size(flist, elem);
+        uint64_t ino = elem->ino;
+        const char* username  = mfu_flist_usrgrp_get_name_from_id(flist->user_id2name, elem->uid);
+        const char* groupname = mfu_flist_usrgrp_get_name_from_id(flist->group_id2name, elem->gid);
 
         char mode_format[11];
         mfu_format_mode(mode, mode_format);
@@ -1457,7 +1457,7 @@ static size_t print_file_text(mfu_flist flist, uint64_t idx, char* buffer, size_
     }
     else {
         /* get type */
-        mfu_filetype type = mfu_flist_file_get_type(flist, idx);
+        mfu_filetype type = elem->type;
         char* type_str = type_str_unknown;
         if (type == MFU_TYPE_DIR) {
             type_str = type_str_dir;
@@ -1506,7 +1506,7 @@ void mfu_flist_write_text(
     uint64_t idx;
     uint64_t size = mfu_flist_size(flist);
     for (idx = 0; idx < size; idx++) {
-        size_t count = print_file_text(flist, idx, NULL, 0, urlencode);
+        size_t count = print_elem_text(flist, flist->list_index[idx], NULL, 0, urlencode);
         bufsize += count + 1;
     }
 
@@ -1517,7 +1517,7 @@ void mfu_flist_write_text(
     char* ptr = buf;
     size_t total = 0;
     for (idx = 0; idx < size; idx++) {
-        size_t count = print_file_text(flist, idx, ptr, bufsize - total, urlencode);
+        size_t count = print_elem_text(flist, flist->list_index[idx], ptr, bufsize - total, urlencode);
         total += count;
         ptr += count;
     }
@@ -1638,4 +1638,126 @@ void mfu_flist_write_text(
     }
 
     return;
+}
+
+/****************************************
+ * Write items to a text file per rank as a walk finds them
+ ***************************************/
+
+/* bytes of lines each rank collects before writing them to its file */
+#define TEXT_STREAM_BUFSIZE (8 * 1024 * 1024)
+
+struct mfu_flist_text_stream_t {
+    flist_t* flist;        /* list given to the walk, its settings shape each line */
+    int urlencode;         /* whether to percent-encode control characters in names */
+    char* name;            /* name of this rank's file */
+    int fd;                /* descriptor of this rank's file */
+    char* buf;             /* lines not yet written */
+    size_t len;            /* number of bytes in buf */
+    flist_totals_t totals; /* summary of the items written */
+};
+
+/* write out the lines held in the buffer */
+static void text_stream_flush(mfu_flist_text_stream* stream)
+{
+    if (stream->len > 0) {
+        mfu_write(stream->name, stream->fd, stream->buf, stream->len);
+        stream->len = 0;
+    }
+}
+
+mfu_flist_text_stream* mfu_flist_text_stream_open(
+    const char* name,
+    mfu_flist bflist,
+    int urlencode)
+{
+    /* get our rank and size of the communicator */
+    int rank, ranks;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    MPI_Comm_size(MPI_COMM_WORLD, &ranks);
+
+    mfu_flist_text_stream* stream = (mfu_flist_text_stream*) MFU_MALLOC(sizeof(mfu_flist_text_stream));
+    stream->flist     = (flist_t*) bflist;
+    stream->urlencode = urlencode;
+    stream->len       = 0;
+    memset(&stream->totals, 0, sizeof(stream->totals));
+
+    /* report the files we're writing to */
+    if (rank == 0) {
+        MFU_LOG(MFU_LOG_INFO, "Writing to output files: %s.%05d through %s.%05d",
+            name, 0, name, ranks - 1);
+    }
+
+    /* each rank writes its own file, named for its rank */
+    size_t namelen = strlen(name) + 16;
+    stream->name = (char*) MFU_MALLOC(namelen);
+    snprintf(stream->name, namelen, "%s.%05d", name, rank);
+
+    stream->fd = mfu_open(stream->name, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (stream->fd < 0) {
+        MFU_ABORT(1, "Failed to open file for writing: `%s' errno=%d %s",
+            stream->name, errno, strerror(errno));
+    }
+
+    stream->buf = (char*) MFU_MALLOC(TEXT_STREAM_BUFSIZE);
+
+    return stream;
+}
+
+void mfu_flist_text_stream_item(
+    const char* path,
+    mode_t mode,
+    const struct stat* st,
+    void* arg)
+{
+    mfu_flist_text_stream* stream = (mfu_flist_text_stream*) arg;
+
+    /* describe the item as a list element, without copying the path */
+    elem_t elem;
+    memset(&elem, 0, sizeof(elem));
+    elem.file = (char*) path;
+    mfu_flist_elem_set_stat(&elem, mode, st);
+
+    /* format the line after those held, and if it does not fit,
+     * write those out and format it again at the start */
+    size_t avail = TEXT_STREAM_BUFSIZE - stream->len;
+    size_t count = print_elem_text(stream->flist, &elem, stream->buf + stream->len, avail, stream->urlencode);
+    if (count >= avail) {
+        text_stream_flush(stream);
+        count = print_elem_text(stream->flist, &elem, stream->buf, TEXT_STREAM_BUFSIZE, stream->urlencode);
+    }
+    stream->len += count;
+
+    /* count the item for the summary */
+    mfu_flist_totals_add(stream->flist, &elem, &stream->totals);
+}
+
+void mfu_flist_text_stream_close(mfu_flist_text_stream** pstream)
+{
+    mfu_flist_text_stream* stream = *pstream;
+
+    /* write what remains and sync it, so that a file
+     * that ends early fails the job rather than looking complete */
+    text_stream_flush(stream);
+    if (mfu_fsync(stream->name, stream->fd) != 0) {
+        MFU_ABORT(1, "Failed to sync file: `%s' errno=%d %s",
+            stream->name, errno, strerror(errno));
+    }
+    if (mfu_close(stream->name, stream->fd) != 0) {
+        MFU_ABORT(1, "Failed to close file: `%s' errno=%d %s",
+            stream->name, errno, strerror(errno));
+    }
+
+    /* print summary of the items written by all ranks */
+    uint64_t all_count = mfu_flist_totals_print(stream->flist, &stream->totals);
+    if (mfu_rank == 0) {
+        int ranks;
+        MPI_Comm_size(MPI_COMM_WORLD, &ranks);
+        MFU_LOG(MFU_LOG_INFO, "Wrote %llu items to %d files",
+            (unsigned long long) all_count, ranks);
+    }
+
+    mfu_free(&stream->buf);
+    mfu_free(&stream->name);
+    mfu_free(pstream);
 }

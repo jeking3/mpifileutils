@@ -315,6 +315,7 @@ static void print_usage(void)
     printf("  -o, --output <file>     - write processed list to file in binary format\n");
     printf("  -t, --text              - use with -o; write processed list to file in ascii format\n");
     printf("  -E, --urlencode         - use with -t; percent-encode ASCII control characters in filenames\n");
+    printf("      --stream            - use with -o and -t; each rank writes items to <file>.<rank> during the walk\n");
     printf("  -l, --lite              - walk file system without stat\n");
     printf("  -A, --allocated         - report allocated space (st_blocks * 512) in place of logical size\n");
     printf("  -Z, --lazy-stat         - accept cached attributes; faster, but allocated blocks can be wrong (not for sparse files)\n");
@@ -388,6 +389,7 @@ int main(int argc, char** argv)
     int text                 = 0;
     int urlencode            = 0;
     int allocated            = 0;
+    int stream               = 0;
 
     struct distribute_option option;
 
@@ -400,6 +402,7 @@ int main(int argc, char** argv)
         {"output",         1, 0, 'o'},
         {"text",           0, 0, 't'},
         {"urlencode",      0, 0, 'E'},
+        {"stream",         0, 0, 'S'},
         {"lite",           0, 0, 'l'},
         {"allocated",      0, 0, 'A'},
         {"lazy-stat",      0, 0, 'Z'},
@@ -492,6 +495,9 @@ int main(int argc, char** argv)
             case 'E':
                 urlencode = 1;
                 break;
+            case 'S':
+                stream = 1;
+                break;
             case 'h':
                 usage = 1;
                 break;
@@ -519,6 +525,29 @@ int main(int argc, char** argv)
         MFU_LOG(MFU_LOG_WARN, "--lazy-stat has no effect, built without statx support");
     }
 #endif
+
+    /* a stream writes lines while walking, so there is no list to read,
+     * sort, print or bin */
+    if (stream) {
+        if (outputname == NULL || !text) {
+            if (rank == 0) {
+                MFU_LOG(MFU_LOG_ERR, "--stream requires --output and --text");
+            }
+            usage = 1;
+        }
+        if (inputname != NULL || optind >= argc) {
+            if (rank == 0) {
+                MFU_LOG(MFU_LOG_ERR, "--stream requires a path to walk, not --input");
+            }
+            usage = 1;
+        }
+        if (sortfields != NULL || print || print_disk_usage || distribution != NULL || file_histogram) {
+            if (rank == 0) {
+                MFU_LOG(MFU_LOG_ERR, "--stream cannot be used with --sort, --print, --disk-usage, --distribution or --file-histogram");
+            }
+            usage = 1;
+        }
+    }
 
     /* print usage if we need to */
     if (usage) {
@@ -711,7 +740,18 @@ daos_setup_done:
 
     uint64_t cache_ver = CACHE_VER;
 
-    if (walk) {
+    if (stream) {
+        /* write each item to this rank's file as the walk finds it, rather
+         * than hold the list, so memory does not grow with the number of
+         * items; lines are formatted during the walk, so set sizes first */
+        mfu_flist_set_report_allocated(flist, allocated);
+        mfu_flist_text_stream* out = mfu_flist_text_stream_open(outputname, flist, urlencode);
+        walk_opts->item_fn  = mfu_flist_text_stream_item;
+        walk_opts->item_arg = out;
+        (void) mfu_flist_walk_param_paths(numpaths, paths, walk_opts, flist, mfu_file);
+        mfu_flist_text_stream_close(&out);
+    }
+    else if (walk) {
         /* walk list of input paths */
         (void) mfu_flist_walk_param_paths(numpaths, paths, walk_opts, flist, mfu_file);
     }
@@ -750,16 +790,18 @@ daos_setup_done:
         }
     }
 
-    /* print summary statistics of flist */
-    mfu_flist_print_summary(flist);
+    /* print summary statistics of flist, which a stream has already done */
+    if (!stream) {
+        mfu_flist_print_summary(flist);
+    }
 
     /* print distribution if user specified this option */
     if (distribution != NULL || file_histogram) {
         print_flist_distribution(file_histogram, &option, &flist, rank);
     }
 
-    /* write data to cache file */
-    if (outputname != NULL) {
+    /* write data to cache file, unless a stream wrote it during the walk */
+    if (outputname != NULL && !stream) {
         if (!text) {
             mfu_flist_write_cache(outputname, flist);
         } else {

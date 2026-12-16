@@ -107,6 +107,9 @@ void mfu_param_path_check_copy(
     int* flag_copy_into_dir         /* OUT - flag indicating whether source items should be copied into destination directory (1) or not (0) */
 );
 
+/* receives an item found by the walk, st is NULL if the item was not stat'd */
+typedef void (*mfu_walk_item_fn)(const char* path, mode_t mode, const struct stat* st, void* arg);
+
 /* options passed to walk that effect how the walk is executed */
 typedef struct {
     int dir_perms;      /* flag option to update dir perms during walk */
@@ -118,6 +121,8 @@ typedef struct {
     int skip_usrgrp;   /* flag option to skip uid/gid to name resolution */
     uint64_t prune_count; /* number of paths in prunes */
     char** prunes;        /* absolute, reduced paths the walk must not enter */
+    mfu_walk_item_fn item_fn; /* if set, items go here rather than into the list */
+    void* item_arg;           /* passed to item_fn */
 } mfu_walk_opts_t;
 
 typedef enum {

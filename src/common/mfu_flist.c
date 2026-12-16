@@ -85,6 +85,10 @@ mfu_walk_opts_t* mfu_walk_opts_new(void)
     opts->prune_count = 0;
     opts->prunes      = NULL;
 
+    /* Add items to the list by default */
+    opts->item_fn  = NULL;
+    opts->item_arg = NULL;
+
     return opts;
 }
 
@@ -407,18 +411,9 @@ static void list_insert_copy(flist_t* flist, elem_t* src)
     return;
 }
 
-/* insert a file given its mode and optional stat data */
-void mfu_flist_insert_stat(flist_t* flist, const char* fpath, mode_t mode, const struct stat* sb)
+/* set the type of an element from its mode, and its stat info if given */
+void mfu_flist_elem_set_stat(elem_t* elem, mode_t mode, const struct stat* sb)
 {
-    /* create new element to record file path, file type, and stat info */
-    elem_t* elem = (elem_t*) MFU_MALLOC(sizeof(elem_t));
-
-    /* copy path */
-    elem->file = MFU_STRDUP(fpath);
-
-    /* set depth */
-    elem->depth = mfu_flist_compute_depth(fpath);
-
     /* set file type */
     elem->type = mfu_flist_mode_to_filetype(mode);
 
@@ -451,6 +446,24 @@ void mfu_flist_insert_stat(flist_t* flist, const char* fpath, mode_t mode, const
     else {
         elem->detail = 0;
     }
+
+    return;
+}
+
+/* insert a file given its mode and optional stat data */
+void mfu_flist_insert_stat(flist_t* flist, const char* fpath, mode_t mode, const struct stat* sb)
+{
+    /* create new element to record file path, file type, and stat info */
+    elem_t* elem = (elem_t*) MFU_MALLOC(sizeof(elem_t));
+
+    /* copy path */
+    elem->file = MFU_STRDUP(fpath);
+
+    /* set depth */
+    elem->depth = mfu_flist_compute_depth(fpath);
+
+    /* set file type and stat info */
+    mfu_flist_elem_set_stat(elem, mode, sb);
 
     /* append element to tail of linked list */
     mfu_flist_insert_elem(flist, elem);
@@ -1102,6 +1115,15 @@ uint64_t mfu_flist_file_get_reported_size(mfu_flist bflist, uint64_t idx)
         return mfu_flist_file_get_allocated(bflist, idx);
     }
     return mfu_flist_file_get_size(bflist, idx);
+}
+
+/* size to report for an element with stat info, by the same rule */
+uint64_t mfu_flist_elem_reported_size(const flist_t* flist, const elem_t* elem)
+{
+    if (flist->report_allocated) {
+        return elem->blocks * 512;
+    }
+    return elem->size;
 }
 
 const char* mfu_flist_file_get_username(mfu_flist bflist, uint64_t idx)
@@ -2256,78 +2278,67 @@ void mfu_flist_print(mfu_flist flist)
     print_flist(flist, 0);
 }
 
-void mfu_flist_print_summary(mfu_flist flist)
+/* count an element in running totals by its type, adding its reported
+ * size to the bytes if it is a regular file */
+void mfu_flist_totals_add(const flist_t* flist, const elem_t* elem, flist_totals_t* totals)
 {
-    /* get our rank and the size of comm_world */
-    int rank, ranks;
-    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-    MPI_Comm_size(MPI_COMM_WORLD, &ranks);
+    totals->items++;
 
-    /* initlialize counters */
-    uint64_t total_dirs    = 0;
-    uint64_t total_files   = 0;
-    uint64_t total_links   = 0;
-    uint64_t total_unknown = 0;
-    uint64_t total_bytes   = 0;
+    if (flist->detail) {
+        /* get mode */
+        mode_t mode = (mode_t) elem->mode;
 
-    /* step through and print data */
-    uint64_t idx = 0;
-    uint64_t max = mfu_flist_size(flist);
-    while (idx < max) {
-        if (mfu_flist_have_detail(flist)) {
-            /* get mode */
-            mode_t mode = (mode_t) mfu_flist_file_get_mode(flist, idx);
-
-            /* get size of item */
-            uint64_t size = mfu_flist_file_get_reported_size(flist, idx);
-
-            /* set file type */
-            if (S_ISDIR(mode)) {
-                total_dirs++;
-            }
-            else if (S_ISREG(mode)) {
-                total_files++;
-                total_bytes += size;
-            }
-            else if (S_ISLNK(mode)) {
-                total_links++;
-            }
-            else {
-                /* unknown file type */
-                total_unknown++;
-            }
+        /* set file type */
+        if (S_ISDIR(mode)) {
+            totals->dirs++;
+        }
+        else if (S_ISREG(mode)) {
+            totals->files++;
+            totals->bytes += mfu_flist_elem_reported_size(flist, elem);
+        }
+        else if (S_ISLNK(mode)) {
+            totals->links++;
         }
         else {
-            /* get type */
-            mfu_filetype type = mfu_flist_file_get_type(flist, idx);
-
-            if (type == MFU_TYPE_DIR) {
-                total_dirs++;
-            }
-            else if (type == MFU_TYPE_FILE) {
-                total_files++;
-            }
-            else if (type == MFU_TYPE_LINK) {
-                total_links++;
-            }
-            else {
-                /* unknown file type */
-                total_unknown++;
-            }
+            /* unknown file type */
+            totals->unknown++;
         }
-
-        /* go to next file */
-        idx++;
     }
+    else {
+        /* get type */
+        mfu_filetype type = elem->type;
 
-    /* get total directories, files, links, and bytes */
-    uint64_t all_dirs, all_files, all_links, all_unknown, all_bytes;
-    uint64_t all_count = mfu_flist_global_size(flist);
-    MPI_Allreduce(&total_dirs,    &all_dirs,    1, MPI_UINT64_T, MPI_SUM, MPI_COMM_WORLD);
-    MPI_Allreduce(&total_files,   &all_files,   1, MPI_UINT64_T, MPI_SUM, MPI_COMM_WORLD);
-    MPI_Allreduce(&total_links,   &all_links,   1, MPI_UINT64_T, MPI_SUM, MPI_COMM_WORLD);
-    MPI_Allreduce(&total_unknown, &all_unknown, 1, MPI_UINT64_T, MPI_SUM, MPI_COMM_WORLD);
-    MPI_Allreduce(&total_bytes,   &all_bytes,   1, MPI_UINT64_T, MPI_SUM, MPI_COMM_WORLD);
+        if (type == MFU_TYPE_DIR) {
+            totals->dirs++;
+        }
+        else if (type == MFU_TYPE_FILE) {
+            totals->files++;
+        }
+        else if (type == MFU_TYPE_LINK) {
+            totals->links++;
+        }
+        else {
+            /* unknown file type */
+            totals->unknown++;
+        }
+    }
+}
+
+/* sum totals across ranks and print them, returns the number of items */
+uint64_t mfu_flist_totals_print(const flist_t* flist, const flist_totals_t* totals)
+{
+    /* get our rank */
+    int rank;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+
+    /* get total items, directories, files, links, and bytes */
+    uint64_t all_count, all_dirs, all_files, all_links, all_unknown, all_bytes;
+    MPI_Allreduce(&totals->items,   &all_count,   1, MPI_UINT64_T, MPI_SUM, MPI_COMM_WORLD);
+    MPI_Allreduce(&totals->dirs,    &all_dirs,    1, MPI_UINT64_T, MPI_SUM, MPI_COMM_WORLD);
+    MPI_Allreduce(&totals->files,   &all_files,   1, MPI_UINT64_T, MPI_SUM, MPI_COMM_WORLD);
+    MPI_Allreduce(&totals->links,   &all_links,   1, MPI_UINT64_T, MPI_SUM, MPI_COMM_WORLD);
+    MPI_Allreduce(&totals->unknown, &all_unknown, 1, MPI_UINT64_T, MPI_SUM, MPI_COMM_WORLD);
+    MPI_Allreduce(&totals->bytes,   &all_bytes,   1, MPI_UINT64_T, MPI_SUM, MPI_COMM_WORLD);
 
     /* convert total size to units */
     if (rank == 0) {
@@ -2337,7 +2348,7 @@ void mfu_flist_print_summary(mfu_flist flist)
         MFU_LOG(MFU_LOG_INFO, "  Links: %llu", (unsigned long long) all_links);
         /* MFU_LOG(MFU_LOG_INFO, "  Unknown: %lu", (unsigned long long) all_unknown); */
 
-        if (mfu_flist_have_detail(flist)) {
+        if (flist->detail) {
             /* format total bytes */
             double agg_size_tmp;
             const char* agg_size_units;
@@ -2355,6 +2366,24 @@ void mfu_flist_print_summary(mfu_flist flist)
             MFU_LOG(MFU_LOG_INFO, "Data: %.3lf %s (%.3lf %s per file)", agg_size_tmp, agg_size_units, size_per_file_tmp, size_per_file_units);
         }
     }
+
+    return all_count;
+}
+
+void mfu_flist_print_summary(mfu_flist bflist)
+{
+    flist_t* flist = (flist_t*) bflist;
+
+    /* count our items */
+    flist_totals_t totals = {0};
+    const elem_t* current = flist->list_head;
+    while (current != NULL) {
+        mfu_flist_totals_add(flist, current, &totals);
+        current = current->next;
+    }
+
+    /* sum across ranks and print */
+    mfu_flist_totals_print(flist, &totals);
 
     return;
 }
