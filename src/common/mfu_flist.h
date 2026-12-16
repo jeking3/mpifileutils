@@ -127,23 +127,23 @@ typedef struct mfu_pred_item_t {
  * enables the user to specify a sequence of operations separated with
  * commas like "u+r,g+x" */
 typedef struct mfu_perms_t {
-    int octal;           /* set to 1 if mode_octal is valid */
-    long mode_octal;     /* records octal mode (converted to an integer) */
-    int usr;             /* set to 1 if user (owner) bits should be set (e.g. u+r) */
-    int group;           /* set to 1 if group bits should be set (e.g. g+r) */
-    int other;           /* set to 1 if other bits should be set (e.g. o+r) */
-    int all;             /* set to 1 if all bits should be set (e.g. a+r) */
-    int assume_all;      /* if this flag is set umask is taken into account */
-    int plus;            /* set to 1 if mode has plus, set to 0 for minus */
-    int read;            /* set to 1 if 'r' is given */
-    int write;           /* set to 1 if 'w' is given */
-    int execute;         /* set to 1 if 'x' is given */
-    int capital_execute; /* set to 1 if 'X' is given */
-    int setuid;          /* set to 1 if 's' is given with 'u' or 'a' */
-    int setgid;          /* set to 1 if 's' is given with 'g' or 'a' */
-    int sticky;          /* set to 1 if 't' is given with 'o' or 'a' */
-    int assignment;      /* set to 1 if operation is an assignment (e.g. g=u) */
+    unsigned int octal           : 1; /* set to 1 if mode_octal is valid */
+    unsigned int usr             : 1; /* set to 1 if user (owner) bits should be set (e.g. u+r) */
+    unsigned int group           : 1; /* set to 1 if group bits should be set (e.g. g+r) */
+    unsigned int other           : 1; /* set to 1 if other bits should be set (e.g. o+r) */
+    unsigned int all             : 1; /* set to 1 if all bits should be set (e.g. a+r) */
+    unsigned int assume_all      : 1; /* if this flag is set umask is taken into account */
+    unsigned int plus            : 1; /* set to 1 if mode has plus, set to 0 for minus */
+    unsigned int read            : 1; /* set to 1 if 'r' is given */
+    unsigned int write           : 1; /* set to 1 if 'w' is given */
+    unsigned int execute         : 1; /* set to 1 if 'x' is given */
+    unsigned int capital_execute : 1; /* set to 1 if 'X' is given */
+    unsigned int setuid          : 1; /* set to 1 if 's' is given with 'u' or 'a' */
+    unsigned int setgid          : 1; /* set to 1 if 's' is given with 'g' or 'a' */
+    unsigned int sticky          : 1; /* set to 1 if 't' is given with 'o' or 'a' */
+    unsigned int assignment      : 1; /* set to 1 if operation is an assignment (e.g. g=u) */
     char source;         /* records source of target: 'u', 'g', 'a' */
+    long mode_octal;     /* records octal mode (converted to an integer) */
     struct mfu_perms_t* next;  /* pointer to next perms struct in linked list */
 } mfu_perms;
 
