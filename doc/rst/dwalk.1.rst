@@ -44,6 +44,18 @@ OPTIONS
    Must be used with the --text option. Percent-encode ASCII control
    characters in file names so that each entry stays on one line.
 
+.. option:: --stream
+
+   Must be used with the --output and --text options. Rather than hold
+   the list in memory and write FILE when the walk ends, each rank writes
+   the items it finds to its own file, FILE.NNNNN where NNNNN is its rank,
+   while the walk runs, so memory use does not grow with the number of
+   items. The lines are those --text writes, unsorted and split across
+   the files. Cannot be combined with --input, --sort, --print,
+   --disk-usage, --distribution or --file-histogram, which need the
+   whole list. Files left by an earlier run with more ranks are not
+   removed.
+
 .. option:: -l, --lite
 
    Walk file system without stat.

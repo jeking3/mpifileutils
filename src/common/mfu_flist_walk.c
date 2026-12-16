@@ -62,6 +62,9 @@ static int NO_ATIME;
 static mfu_file_t** CURRENT_PFILE;
 static uint64_t PRUNE_COUNT;
 static char** PRUNE_PATHS;
+static mfu_walk_item_fn ITEM_FN;
+static void* ITEM_ARG;
+static uint64_t ITEM_COUNT;
 
 /* walk instrumentation: when CIRCLE_INSTRUMENT is set to a positive interval
  * (same toggle libcircle uses), log the fan-out of any directory whose child
@@ -159,6 +162,17 @@ static int walk_pruned(const char* path)
         }
     }
     return 0;
+}
+
+/** Add an item to the list, or pass it to the caller's item function. */
+static void walk_insert(const char* path, mode_t mode, const struct stat* st)
+{
+    if (ITEM_FN != NULL) {
+        ITEM_FN(path, mode, st, ITEM_ARG);
+        ITEM_COUNT++;
+    } else {
+        mfu_flist_insert_stat(CURRENT_LIST, path, mode, st);
+    }
 }
 
 #ifdef LUSTRE_SUPPORT
@@ -306,7 +320,7 @@ static void walk_getdents_process_dir(const char* dir, CIRCLE_handle* handle)
                     }
 
                     /* insert a record for this item into our list */
-                    mfu_flist_insert_stat(CURRENT_LIST, newpath, mode, NULL);
+                    walk_insert(newpath, mode, NULL);
 
                     /* recurse on directory if we have one */
                     if (d_type == DT_DIR) {
@@ -388,7 +402,7 @@ static void walk_readdir_process_dir(const char* dir, CIRCLE_handle* handle)
                             /* we can read object type from directory entry */
                             have_mode = 1;
                             mode = DTTOIF(entry->d_type);
-                            mfu_flist_insert_stat(CURRENT_LIST, newpath, mode, NULL);
+                            walk_insert(newpath, mode, NULL);
                         }
                     }
                     else {
@@ -403,7 +417,7 @@ static void walk_readdir_process_dir(const char* dir, CIRCLE_handle* handle)
                             if (REMOVE_FILES && !S_ISDIR(st.st_mode)) {
                                 mfu_file_unlink(newpath, mfu_file);
                             } else {
-                                mfu_flist_insert_stat(CURRENT_LIST, newpath, mode, &st);
+                                walk_insert(newpath, mode, &st);
                             }
                         }
                         else {
@@ -462,7 +476,7 @@ static void walk_create(CIRCLE_handle* handle)
         reduce_items++;
 
         /* record item info */
-        mfu_flist_insert_stat(CURRENT_LIST, path, st.st_mode, &st);
+        walk_insert(path, st.st_mode, &st);
 
         /* recurse into directory */
         if (S_ISDIR(st.st_mode)) {
@@ -606,7 +620,7 @@ static void walk_stat_process(CIRCLE_handle* handle)
         mfu_file_unlink(path, mfu_file);
     } else {
         /* record info for item in list */
-        mfu_flist_insert_stat(CURRENT_LIST, path, st.st_mode, &st);
+        walk_insert(path, st.st_mode, &st);
     }
 
     /* recurse into directory */
@@ -697,6 +711,11 @@ int mfu_flist_walk_paths(uint64_t num_paths, const char** paths,
     PRUNE_COUNT = walk_opts->prune_count;
     PRUNE_PATHS = walk_opts->prunes;
 
+    /* record where items go if not into the list */
+    ITEM_FN    = walk_opts->item_fn;
+    ITEM_ARG   = walk_opts->item_arg;
+    ITEM_COUNT = 0;
+
     /* convert handle to flist_t */
     flist_t* flist = (flist_t*) bflist;
 
@@ -781,9 +800,14 @@ int mfu_flist_walk_paths(uint64_t num_paths, const char** paths,
 
     double end_walk = MPI_Wtime();
 
+    /* items passed to the item function are counted, not listed */
+    uint64_t all_count = mfu_flist_global_size(bflist);
+    if (ITEM_FN != NULL) {
+        MPI_Allreduce(&ITEM_COUNT, &all_count, 1, MPI_UINT64_T, MPI_SUM, MPI_COMM_WORLD);
+    }
+
     /* report walk count, time, and rate */
     if (mfu_debug_level >= MFU_LOG_VERBOSE && mfu_rank == 0) {
-        uint64_t all_count = mfu_flist_global_size(bflist);
         double time_diff = end_walk - start_walk;
         double rate = 0.0;
         if (time_diff > 0.0) {

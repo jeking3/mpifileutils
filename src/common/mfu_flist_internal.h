@@ -122,6 +122,24 @@ void mfu_flist_insert_elem(flist_t* flist, elem_t* elem);
 /* insert a file given its mode and optional stat data */
 void mfu_flist_insert_stat(flist_t* flist, const char* fpath, mode_t mode, const struct stat* sb);
 
+/* set the type of an element from its mode, and its stat info if given */
+void mfu_flist_elem_set_stat(elem_t* elem, mode_t mode, const struct stat* sb);
+
+/* size to report for an element with stat info, its allocated space when
+ * the list has been asked for it and its logical size otherwise */
+uint64_t mfu_flist_elem_reported_size(const flist_t* flist, const elem_t* elem);
+
+/* running totals behind the summary of a list */
+typedef struct {
+    uint64_t items, dirs, files, links, unknown, bytes;
+} flist_totals_t;
+
+/* count an element in running totals */
+void mfu_flist_totals_add(const flist_t* flist, const elem_t* elem, flist_totals_t* totals);
+
+/* sum totals across ranks and print them, returns the number of items */
+uint64_t mfu_flist_totals_print(const flist_t* flist, const flist_totals_t* totals);
+
 /* given path, return level within directory tree,
  * counts '/' characters assuming path is standardized
  * and absolute */
