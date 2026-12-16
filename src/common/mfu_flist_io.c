@@ -232,6 +232,9 @@ static size_t list_elem_pack_size(uint64_t version, int detail, int64_t chars)
         if (version >= 5) {
             size += 8;
         }
+        if (version >= 6) {
+            size += 8;
+        }
     }
     else {
         size = chars + 1 * 4;
@@ -263,6 +266,7 @@ static size_t list_elem_pack(void* buf, int detail, uint64_t chars, const elem_t
         mfu_pack_io_uint64(&ptr, elem->ctime_nsec);
         mfu_pack_io_uint64(&ptr, elem->size);
         mfu_pack_io_uint64(&ptr, elem->blocks);
+        mfu_pack_io_uint64(&ptr, elem->ino);
     }
     else {
         /* just have the file type */
@@ -306,6 +310,10 @@ static size_t list_elem_unpack(const void* buf, uint64_t version, int detail, ui
         elem->blocks = 0;
         if (version >= 5) {
             mfu_unpack_io_uint64(&ptr, &elem->blocks);
+        }
+        elem->ino = 0;
+        if (version >= 6) {
+            mfu_unpack_io_uint64(&ptr, &elem->ino);
         }
 
         /* use mode to set file type */
@@ -973,6 +981,7 @@ int mfu_flist_read_cache(
  * 4: version, users, user chars, groups, group chars, files, file chars,
  *    list (user, userid), list (group, groupid), list (file, stat)
  * 5: same as 4, with allocated block count in each file stat record
+ * 6: same as 5, with inode number in each file stat record
  * unknown: variable-length ASCII <file>|<type> records, one per line */
 
 /* write each record in ASCII format, terminated with newlines */
@@ -1437,13 +1446,14 @@ static size_t print_file_text(mfu_flist flist, uint64_t idx, char* buffer, size_
         uint64_t mod = mfu_flist_file_get_mtime(flist, idx);
         uint64_t cre = mfu_flist_file_get_ctime(flist, idx);
         uint64_t size = mfu_flist_file_get_size(flist, idx);
+        uint64_t ino = mfu_flist_file_get_ino(flist, idx);
         const char* username  = mfu_flist_file_get_username(flist, idx);
         const char* groupname = mfu_flist_file_get_groupname(flist, idx);
 
         char mode_format[11];
         mfu_format_mode(mode, mode_format);
 
-        numbytes = snprintf(buffer, bufsize, "%s %s %s %" PRIu64 " %" PRIu64 " %" PRIu64 " %s\n", mode_format, username, groupname, size, acc, mod, file);
+        numbytes = snprintf(buffer, bufsize, "%s %s %s %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %s\n", mode_format, username, groupname, size, ino, acc, mod, file);
     }
     else {
         /* get type */
