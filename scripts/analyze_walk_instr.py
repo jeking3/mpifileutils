@@ -11,6 +11,9 @@ launched with CIRCLE_INSTRUMENT=<seconds>, and produces the views that answer
   2. Per-rank lifetime totals plus each rank's last-active time -- the rank
      still working at the end is the straggler.
   3. Largest directories (fan-out) and which rank read each.
+  4. Memory per rank: what libcircle's queue cost against what the whole rank
+     cost, and the per-host rollup that shows node-level pressure. Needs a
+     build that emits qmax_*/sendbuf_max, and rss/heap for the full picture.
 
 Usage:
     analyze_walk_instr.py [--window SEC] [--top N] RUN.log [RUN.log ...]
@@ -62,6 +65,17 @@ def f(fields, key, default=0.0):
         return float(fields[key])
     except (KeyError, TypeError, ValueError):
         return default
+
+
+def hb(n):
+    """Format a byte count the way a person reads it."""
+    if not n:
+        return '0'
+    for unit, div in (('TiB', 1 << 40), ('GiB', 1 << 30),
+                      ('MiB', 1 << 20), ('KiB', 1 << 10)):
+        if n >= div:
+            return "%.2f %s" % (n / float(div), unit)
+    return "%d B" % n
 
 
 def hhmmss(epoch):
@@ -268,6 +282,138 @@ def main(argv):
         hot = sorted(by_rank.items(), key=lambda kv: kv[1], reverse=True)[:5]
         print("ranks that read the most big directories: " +
               ", ".join(f"rank {r}: {n}" for r, n in hot))
+
+    # ---- memory ----------------------------------------------------------
+    has_q = any('qmax_alloc' in fl for _, fl in circ)
+    has_rss = any('rss_hwm' in fl for _, fl in circ)
+
+    if not has_q:
+        print()
+        print("(no qmax_*/rss fields: this log predates the memory counters, "
+              "so VIEW 4 is skipped)")
+        return 0
+
+    # qmax_* and rss_hwm are lifetime high water marks, so the largest sample
+    # is the lifetime value even when the FINAL line is missing -- a job the
+    # kernel killed never emits one. heap and heap_mmap are instantaneous, so
+    # the most we can say is the largest sample we happened to catch.
+    mem = {}
+    MAXKEYS = ('qmax_items', 'qmax_bytes', 'qmax_alloc', 'sendbuf_max',
+               'rss', 'rss_hwm')
+    for _, fl in circ:
+        r = i(fl, 'rank', -1)
+        if r < 0:
+            continue
+        m = mem.setdefault(r, dict.fromkeys(MAXKEYS + ('heap_peak',), 0))
+        for k in MAXKEYS:
+            v = i(fl, k)
+            if v > m[k]:
+                m[k] = v
+        hp = i(fl, 'heap') + i(fl, 'heap_mmap')
+        if hp > m['heap_peak']:
+            m['heap_peak'] = hp
+
+    WIDE = 108
+    print()
+    print("=" * WIDE)
+    print("VIEW 4  memory per rank -- what the queue cost vs what the rank cost")
+    print("=" * WIDE)
+
+    def qtot(m):
+        return m['qmax_alloc'] + m['sendbuf_max']
+
+    key = 'rss_hwm' if has_rss else 'qmax_alloc'
+    rows_m = sorted(mem.items(), key=lambda kv: kv[1][key], reverse=True)
+
+    print(f"{'rank':>5} {'host':>16} {'qmax_items':>11} {'qmax_alloc':>12} "
+          f"{'sendbuf_max':>12} {'heap_peak':>12} {'rss_hwm':>12} "
+          f"{'unaccounted':>12} {'q%':>5}")
+    for r, m in rows_m[:args.top]:
+        if has_rss:
+            unacct = hb(max(0, m['rss_hwm'] - m['heap_peak']))
+            heap_s = hb(m['heap_peak'])
+            rss_s = hb(m['rss_hwm'])
+            pct_s = "%5.1f" % (100.0 * qtot(m) / m['rss_hwm']
+                               if m['rss_hwm'] else 0.0)
+        else:
+            unacct = heap_s = rss_s = '-'
+            pct_s = '    -'
+        print(f"{r:5d} {host_of.get(r, '?'):>16} {m['qmax_items']:11d} "
+              f"{hb(m['qmax_alloc']):>12} {hb(m['sendbuf_max']):>12} "
+              f"{heap_s:>12} {rss_s:>12} {unacct:>12} {pct_s:>5}")
+
+    # ---- job peak, one line per thing that can run a rank out of memory ---
+    print("-" * WIDE)
+    print("JOB PEAK (largest single rank for each, not necessarily the same rank)")
+    for label, k in (('queue allocated', 'qmax_alloc'),
+                     ('transfer buffers', 'sendbuf_max'),
+                     ('heap in use', 'heap_peak'),
+                     ('RSS high water', 'rss_hwm')):
+        if not has_rss and k in ('heap_peak', 'rss_hwm'):
+            continue
+        r, m = max(mem.items(), key=lambda kv: kv[1][k])
+        print(f"  {label:<20} {hb(m[k]):>12}   rank {r} on {host_of.get(r, '?')}")
+
+    # ---- per-host rollup: the OOM is usually a node, not a rank -----------
+    by_host = {}
+    for r, m in mem.items():
+        h = host_of.get(r, '?')
+        b = by_host.setdefault(h, {'n': 0, 'rss': 0, 'q': 0})
+        b['n'] += 1
+        b['rss'] += m['rss_hwm']
+        b['q'] += qtot(m)
+    if len(by_host) > 1:
+        print("-" * WIDE)
+        print("PER HOST  sum of each rank's own peak -- an upper bound, since "
+              "the peaks need not coincide")
+        skey = 'rss' if has_rss else 'q'
+        print(f"{'host':>16} {'ranks':>6} {'sum rss_hwm':>14} "
+              f"{'sum queue':>14}")
+        for h, b in sorted(by_host.items(),
+                           key=lambda kv: -kv[1][skey])[:args.top]:
+            rss_s = hb(b['rss']) if has_rss else '-'
+            print(f"{h:>16} {b['n']:6d} {rss_s:>14} {hb(b['q']):>14}")
+
+    # ---- the verdict -----------------------------------------------------
+    if has_rss:
+        r, m = max(mem.items(), key=lambda kv: kv[1]['rss_hwm'])
+        peak = m['rss_hwm']
+        qpct = (100.0 * qtot(m) / peak) if peak else 0.0
+        hpct = (100.0 * m['heap_peak'] / peak) if peak else 0.0
+        print("-" * WIDE)
+        print(f"READING IT  (hungriest rank {r} on {host_of.get(r, '?')}, "
+              f"peak RSS {hb(peak)})")
+        print(f"  libcircle's queue explains {qpct:5.1f}% of it")
+        print(f"  everything this process allocated explains {hpct:5.1f}% of it")
+        if qpct > hpct:
+            # Summing two lifetime high water marks double counts whenever
+            # they fall at different times, so the queue share can exceed the
+            # heap it is part of. Say so rather than let it read as a paradox.
+            print("  (the queue figure adds two high water marks that need "
+                  "not coincide, so it is")
+            print("   an upper bound -- trust heap_peak for what was "
+                  "actually resident at once)")
+        if hpct >= 80.0:
+            print("  -> the memory is allocations this process made: if the "
+                  "queue share is small,")
+            print("     look at the caller's own structures, not at libcircle.")
+        elif hpct >= 40.0:
+            print("  -> mixed: some is ours and some is not. Compare heap_peak "
+                  "across ranks to see")
+            print("     whether the allocated part grows with work or is a "
+                  "flat per-rank cost.")
+        else:
+            print("  -> most of this rank's memory was never allocated by it: "
+                  "look at the MPI")
+            print("     library (per-peer and unexpected-message buffers), "
+                  "mapped files, or the kernel,")
+            print("     not at the walk. Tuning the queue will not move it.")
+    else:
+        print("-" * WIDE)
+        print("(no rss/heap fields: this build reports the queue but not the "
+              "whole rank, so")
+        print(" there is no way to tell what share of a rank's memory the "
+              "queue actually was.)")
 
     return 0
 
